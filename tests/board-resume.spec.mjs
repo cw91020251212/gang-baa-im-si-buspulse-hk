@@ -203,3 +203,32 @@ test('returning to background cancels short retries until the next visible resum
   await expect(slot(page).locator('.m').first()).toHaveText('2');
   expect(await page.evaluate(() => window.testCalls)).toBe(2);
 });
+
+test('hidden tab cancels its active request, pauses polling, and resumes with one batch', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    window.hiddenCalls = 0; window.hiddenAborts = 0;
+    fetchETA = (_it, signal) => {
+      window.hiddenCalls++;
+      return new Promise(resolve => signal.addEventListener('abort', () => {
+        window.hiddenAborts++;
+        resolve({ etas:[], err:'取消' });
+      }, { once:true }));
+    };
+    startLoop();
+  });
+  await expect.poll(() => page.evaluate(() => window.hiddenCalls)).toBe(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable:true, value:true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(300000);
+  expect(await page.evaluate(() => ({ calls:window.hiddenCalls, aborts:window.hiddenAborts }))).toEqual({ calls:1, aborts:1 });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable:true, value:false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(() => page.evaluate(() => window.hiddenCalls)).toBe(2);
+  await page.clock.runFor(25100);
+  expect(await page.evaluate(() => window.hiddenCalls)).toBe(3);
+});

@@ -125,3 +125,17 @@ test('absent ETA does not invent buses or suppress a valid GPS overlay', async (
   expect(await page.evaluate(() => markerNotifications.length)).toBe(0);
   expect(await page.evaluate(() => markerErrors)).toEqual([]);
 });
+
+test('deleting a route during a board redraw clears its live map GPS watcher', async ({page}) => {
+  await prepare(page);
+  const result = await page.evaluate(() => {
+    const cleared = [];
+    Object.defineProperty(navigator, 'geolocation', { configurable:true, value:{ clearWatch:id => cleared.push(id) } });
+    const id = uid(items[0]);
+    liveMapStates.set(id, { watch:73, marker:null });
+    items.splice(0, 1);
+    shell();
+    return { cleared, remaining:liveMapStates.size };
+  });
+  expect(result).toEqual({ cleared:[73], remaining:0 });
+});
