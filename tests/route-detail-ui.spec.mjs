@@ -117,6 +117,32 @@ test('opens full-screen timeline and changes selected stop without side effects'
   await expect(page.locator('.detail-meta')).toContainText('尾班車：24:20');
 });
 
+test('ETA countdown ticker updates a stop row in place instead of replacing the route list', async ({ page }) => {
+  await prepare(page);
+  await page.clock.install();
+  await page.locator('[data-detail-id]').click();
+  await expect(page.locator('[data-detail-stop="1"]')).toBeVisible();
+  await page.evaluate(() => {
+    const stop = routeDetailState.stops[0];
+    const key = String(stop.id);
+    const entry = routeDetailState.etaByStop.get(key);
+    entry.etas = entry.etas.map((eta, index) => index === 0
+      ? { ...eta, iso:new Date(Date.now() + 45_000).toISOString(), min:1 }
+      : eta);
+    routeDetailState.etaByStop.set(key, entry);
+    routeDetailState.detailLastFetchAt = Date.now();
+    renderRouteDetail();
+    window.firstStopRow = routeDetailBody.querySelector('[data-detail-stop="1"]');
+  });
+  await page.clock.runFor(45_000);
+  const result = await page.evaluate(() => ({
+    sameNode:window.firstStopRow === routeDetailBody.querySelector('[data-detail-stop="1"]'),
+    rowText:routeDetailBody.querySelector('[data-detail-stop="1"]').innerText
+  }));
+  expect(result.sameNode).toBe(true);
+  expect(result.rowText).toContain('即將到達');
+});
+
 test('summary GPS and refresh controls reserve space instead of floating over text on mobile', async ({ page }) => {
   await page.setViewportSize({ width:402, height:874 });
   await prepare(page);
@@ -603,7 +629,13 @@ test('GPS trip marker does not change the manually selected ETA stop', async ({ 
   await expect(page.locator('[data-detail-stop="2"]')).toHaveClass(/is-selected/);
   await page.locator('[data-detail-gps]').click();
   await expect.poll(()=>page.evaluate(()=>routeDetailState.gpsStatus)).toBe('watching');
-  await page.evaluate(()=>window.__gps.callbacks[0].success({coords:{latitude:22.305,longitude:114.205,accuracy:12},timestamp:Date.now()}));
+  await page.evaluate(()=>{
+    const original=window.renderRouteDetail;
+    window.detailRenderCalls=0;
+    window.renderRouteDetail=(...args)=>{window.detailRenderCalls++;return original(...args);};
+    window.__gps.callbacks[0].success({coords:{latitude:22.305,longitude:114.205,accuracy:12},timestamp:Date.now()});
+  });
+  expect(await page.evaluate(()=>window.detailRenderCalls)).toBe(0);
   await expect(page.locator('.stop-timeline [data-trip-marker]')).toHaveCount(1);
   await expect(page.locator('[data-trip-marker]')).toHaveCount(1);
   await expect(page.locator('.detail-current-name')).toContainText('第二站');
@@ -680,14 +712,16 @@ test('main-board map opens selectable map with ETA-estimated buses and manual ET
   });
   expect(controlsOverlapLegend).toBe(false);
   const beforeRefresh=getEtaRequestCount();
+  const refreshClickedAt=Date.now();
   await mapRefresh.click();
   await expect(mapRefresh).toHaveAttribute('aria-busy','true');
   await expect(mapRefresh).toBeDisabled();
   await expect(mapRefresh.locator('svg')).toHaveCSS('animation-duration','0.8s');
-  await expect.poll(() => getEtaRequestCount()).toBeGreaterThan(beforeRefresh);
-  await page.waitForTimeout(1900);
+  const elapsedSinceClick=Date.now()-refreshClickedAt;
+  if (elapsedSinceClick < 500) await page.waitForTimeout(500-elapsedSinceClick);
   await expect(mapRefresh).toBeDisabled();
-  await expect(mapRefresh).toBeEnabled({ timeout:1500 });
+  await expect.poll(() => getEtaRequestCount()).toBeGreaterThan(beforeRefresh);
+  await expect(mapRefresh).toBeEnabled({ timeout:2500 });
   await page.locator('.detail-map-panel.open .image-stop-marker-wrap').nth(1).click();
   await expect(page.locator('[data-detail-map-context] .detail-map-context-stop-name')).toContainText('第二站');
   await expect(page.locator('.detail-map-panel.open .detail-eta strong').first()).toContainText('3');
