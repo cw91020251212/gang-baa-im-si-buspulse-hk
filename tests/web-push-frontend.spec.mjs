@@ -48,7 +48,7 @@ async function prepare(page, {enabled=false, existing=false, permission='granted
 test('boot never prompts, fetches a key or creates a subscription implicitly',async({page})=>{
   await prepare(page,{enabled:true});
   expect(await page.evaluate(()=>({creates:__push.creates,keyCalls:__push.keyCalls,posts:__push.posts}))).toEqual({creates:[],keyCalls:0,posts:[]});
-  await expect(page.locator('.app-version')).toHaveText('V1.0');
+  await expect(page.locator('.app-version')).toHaveText('V1.01');
 });
 
 test('explicit bell action creates standard PushManager subscription and syncs current route session without web audio',async({page})=>{

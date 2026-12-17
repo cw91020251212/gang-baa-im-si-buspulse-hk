@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 for (const width of [320, 390]) {
   for (const theme of ['dark', 'light']) {
     for (const font of ['medium', 'large']) {
-      test(`V1.0 stays inside the mobile header at ${width}px in ${theme}/${font}`, async ({ page }, testInfo) => {
+      test(`V1.01 stays inside the mobile header at ${width}px in ${theme}/${font}`, async ({ page }, testInfo) => {
         await page.setViewportSize({ width, height:844 });
         await page.addInitScript(({ theme, font }) => {
           localStorage.setItem('busboard.preferences.v1', JSON.stringify({ theme, font, screenSaverIdle:0 }));
@@ -11,7 +11,7 @@ for (const width of [320, 390]) {
         await page.route(/https:\/\/[^/]*(?:gov\.hk|kmb\.hk)\//, route => route.abort());
         await page.goto('./?smoke=header-version', { waitUntil:'domcontentloaded' });
         const version = page.locator('.top .app-version');
-        await expect(version).toHaveText('V1.0');
+        await expect(version).toHaveText('V1.01');
         await expect(version).toBeVisible();
         const layout = await page.evaluate(() => {
           const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
