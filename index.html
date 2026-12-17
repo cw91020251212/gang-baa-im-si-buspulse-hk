@@ -1220,9 +1220,9 @@ function searchRoute(co, route) {
 /* =========================  STOP LIST  ========================= */
 /* Returns [{ seq, id, name }] for a chosen route variant */
 
-async function stopsKMB(v) {
+async function stopsKMB(v, { signal } = {}) {
   const rs = (await getJSON(
-    KMB + '/route-stop/' + encodeURIComponent(v.route) + '/' + v.bound + '/' + v.service_type
+    KMB + '/route-stop/' + encodeURIComponent(v.route) + '/' + v.bound + '/' + v.service_type, 12000, signal
   )).data;
   const names = await cached('kmb:stops', () => getJSON(KMB + '/stop').then(d => {
     const m = new Map(); d.data.forEach(s => m.set(s.stop, { name: s.name_tc, name_en: s.name_en, lat: +s.lat, lng: +s.long })); return m;
@@ -1230,9 +1230,9 @@ async function stopsKMB(v) {
   return rs.map(s => { const info = names.get(s.stop) || {}; return { seq: +s.seq, id: s.stop, name: info.name || s.stop, name_en: info.name_en || '', lat: info.lat, lng: info.lng }; });
 }
 
-async function stopsCTB(v) {
+async function stopsCTB(v, { signal } = {}) {
   const rs = (await getJSON(
-    CTB + '/route-stop/CTB/' + encodeURIComponent(v.route) + '/' + v.bound
+    CTB + '/route-stop/CTB/' + encodeURIComponent(v.route) + '/' + v.bound, 12000, signal
   )).data;
   const out = await Promise.all(rs.map(async s => {
     let nm = s.stop, nameEn = s.name_en || '', lat, lng;
@@ -1245,18 +1245,18 @@ async function stopsCTB(v) {
   return out;
 }
 
-async function stopsGMB(v) {
-  const d = (await getJSON(GMB + '/route-stop/' + v.route_id + '/' + v.route_seq)).data;
+async function stopsGMB(v, { signal } = {}) {
+  const d = (await getJSON(GMB + '/route-stop/' + v.route_id + '/' + v.route_seq, 12000, signal)).data;
   return (d.route_stops || []).map(s => ({
     seq: +s.stop_seq, id: String(s.stop_id), name: s.name_tc, name_en: s.name_en || s.stop_name_en || '',
     lat: +(s.lat || s.latitude), lng: +(s.long || s.lng || s.longitude)
   }));
 }
 
-function routeStops(v) {
-  if (v.co === 'KMB') return stopsKMB(v);
-  if (v.co === 'CTB') return stopsCTB(v);
-  return stopsGMB(v);
+function routeStops(v, options = {}) {
+  if (v.co === 'KMB') return stopsKMB(v, options);
+  if (v.co === 'CTB') return stopsCTB(v, options);
+  return stopsGMB(v, options);
 }
 
 /* Route-detail data core: one static stop list per route variant, not per
@@ -1300,13 +1300,13 @@ function validRouteStops(stops) {
 function getRouteStopsCached(v, options = {}) {
   const key = routeVariantKey(v);
   if (routeStopsCache.has(key)) return Promise.resolve(routeStopsCache.get(key));
-  if (routeStopsInFlight.has(key)) return routeStopsInFlight.get(key);
+  if (!options.signal && routeStopsInFlight.has(key)) return routeStopsInFlight.get(key);
   const loader = options.loader || routeStops;
   const promise = Promise.resolve().then(() => loader(v, options)).then(validRouteStops).then(stops => {
     routeStopsCache.set(key, stops);
     return stops;
-  }).finally(() => routeStopsInFlight.delete(key));
-  routeStopsInFlight.set(key, promise);
+  }).finally(() => { if (routeStopsInFlight.get(key) === promise) routeStopsInFlight.delete(key); });
+  if (!options.signal) routeStopsInFlight.set(key, promise);
   return promise;
 }
 function makeStopRequest(it, stop) {
@@ -1968,10 +1968,37 @@ function updateInfoBar() {
 // erase the user's countdown or cancel an alarm that was already knowable.
 const ETA_CACHE_KEY = 'busboard.eta-snapshot.v1';
 const ETA_CACHE_MAX_AGE = 20 * 60 * 1000;
-function loadEtaSnapshots() { try { const raw = JSON.parse(localStorage.getItem(ETA_CACHE_KEY) || '{}'); return raw && typeof raw === 'object' ? raw : {}; } catch { return {}; } }
+function loadEtaSnapshots() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ETA_CACHE_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const now = Date.now(); let pruned = false;
+    Object.entries(raw).forEach(([id, entry]) => {
+      const savedAt = Number(entry?.savedAt);
+      if (!Array.isArray(entry?.etas) || !Number.isFinite(savedAt) || now - savedAt > ETA_CACHE_MAX_AGE) { delete raw[id]; pruned = true; }
+    });
+    if (pruned) { try { localStorage.setItem(ETA_CACHE_KEY, JSON.stringify(raw)); } catch {} }
+    return raw;
+  } catch { return {}; }
+}
 let etaSnapshots = loadEtaSnapshots();
-function saveEtaSnapshots() { try { localStorage.setItem(ETA_CACHE_KEY, JSON.stringify(etaSnapshots)); } catch {} }
-function cacheEta(id, etas) { if (!etas?.length) return; etaSnapshots[id] = { savedAt: Date.now(), etas: etas.map(e => ({...e})) }; saveEtaSnapshots(); }
+let etaSnapshotsDirty = false;
+function pruneEtaSnapshots(now = Date.now()) {
+  for (const [id, entry] of Object.entries(etaSnapshots)) {
+    const savedAt = Number(entry?.savedAt);
+    if (!Array.isArray(entry?.etas) || !Number.isFinite(savedAt) || now - savedAt > ETA_CACHE_MAX_AGE) { delete etaSnapshots[id]; etaSnapshotsDirty = true; }
+  }
+}
+function saveEtaSnapshots() {
+  if (!etaSnapshotsDirty) return;
+  try { localStorage.setItem(ETA_CACHE_KEY, JSON.stringify(etaSnapshots)); etaSnapshotsDirty = false; } catch {}
+}
+function cacheEta(id, etas, persist = true) {
+  if (!etas?.length) return;
+  etaSnapshots[id] = { savedAt: Date.now(), etas: etas.map(e => ({...e})) };
+  etaSnapshotsDirty = true; pruneEtaSnapshots();
+  if (persist) saveEtaSnapshots();
+}
 function cachedEta(id) {
   const entry = etaSnapshots[id];
   if (!entry || Date.now() - Number(entry.savedAt) > ETA_CACHE_MAX_AGE || !Array.isArray(entry.etas)) return null;
@@ -1995,6 +2022,8 @@ const routeDetailState = {
 };
 function beginRouteDetailGeneration() {
   routeDetailState.generation += 1;
+  routeDetailState.detailEtaLoading = false;
+  setDetailRefreshControlsBusy(false);
   routeDetailState.abortController?.abort();
   routeDetailState.abortController = new AbortController();
   return { generation:routeDetailState.generation, signal:routeDetailState.abortController.signal };
@@ -2022,10 +2051,12 @@ function closeRouteDetailState() {
 }
 function startRouteDetailTicker() {
   clearInterval(routeDetailState.detailTicker);
+  routeDetailState.detailTicker = null;
+  if (document.hidden || !routeDetailState.open) return;
   routeDetailState.detailTicker = setInterval(() => {
     if (routeDetailState.open && routeDetailState.stopsStatus === 'ready') {
-      renderRouteDetail();
-      if (!routeDetailState.detailEtaLoading && Date.now() - routeDetailState.detailLastFetchAt >= 60000) refreshRouteDetailEtas();
+      updateRouteDetailCountdowns();
+      if (!routeDetailState.detailEtaLoading && Date.now() - routeDetailState.detailLastFetchAt >= 60000) refreshRouteDetailEtas().catch(() => {});
     }
   }, 15000);
 }
@@ -2099,6 +2130,21 @@ function detailGpsPanel(it) {
   if ((!position || position.status === 'waiting') && state.gpsErrorCount > 0) return '<div class="detail-gps-panel is-error" role="status">暫時未能定位，請確認手機定位已開啟。</div>';
   return !position || position.status === 'waiting' ? '<div class="detail-gps-panel" role="status">正在定位…</div>' : '';
 }
+function updateDetailGpsPanel(it) {
+  const dock = routeDetailBody?.querySelector('.detail-live-dock'), current = dock?.querySelector('.detail-gps-panel');
+  if (!dock) return;
+  const markup = detailGpsPanel(it);
+  if (current) { if (markup) current.outerHTML = markup; else current.remove(); }
+  else if (markup) dock.querySelector('.detail-status')?.insertAdjacentHTML('beforebegin', markup);
+}
+function updateDetailTripMarker(it) {
+  const timeline = routeDetailBody?.querySelector('.stop-timeline'), current = timeline?.querySelector('[data-trip-marker]');
+  if (!timeline) return;
+  const markup = tripProgressTimeline(it);
+  if (current) { if (markup) current.outerHTML = markup; else current.remove(); }
+  else if (markup) timeline.insertAdjacentHTML('beforeend', markup);
+  updateTripProgressMarker(it);
+}
 function detailActionButtons(it) {
   const state = routeDetailState;
   const gps = state.gpsStatus === 'watching'
@@ -2109,7 +2155,9 @@ function detailActionButtons(it) {
 }
 function acceptDetailLocation(it, pos, source) {
   const accuracy = Number(pos.coords.accuracy), at = Number(pos.timestamp) || Date.now(), state = routeDetailState;
-  if (state.open && state.item && uid(state.item) === uid(it)) acceptTripProgress(it, pos);
+  if (state.open && state.item && uid(state.item) === uid(it)) {
+    acceptTripProgress(it, pos);
+  }
   const currentAccuracy = Number(state.gpsPositionAccuracy), currentAt = Number(state.gpsPositionTime) || 0;
   // Prefer a more accurate fix, but allow a newer network fix to replace a
   // stale GPS fix when the bus is indoors or has entered a tunnel.
@@ -2119,21 +2167,22 @@ function acceptDetailLocation(it, pos, source) {
   state.gpsSeq = nearest?.stop?.seq || state.gpsSeq;
   // GPS moves only the position marker; ETA browsing remains the user's choice.
   if (getoff[uid(it)]?.active) updateGetoff(it, pos.coords);
+  if (state.open && state.item && uid(state.item) === uid(it)) { updateDetailGpsPanel(it); updateDetailTripMarker(it); }
   if (routeDetailState.detailMapOpen) {
     focusDetailMapOnPosition(pos.coords, { pan:state.mapManualSelectedSeq == null });
     updateDetailMapGpsControl();
     if (state.mapManualSelectedSeq == null) updateDetailMapSelection(); else updateDetailMapContext();
     return;
   }
-  renderRouteDetail();
 }
 function detailLocationError() {
   // Do not erase the last station when a bus enters a tunnel. Keep both
   // watchers alive and let a later GPS/network fix update the timeline.
   routeDetailState.gpsErrorCount = Math.min(9, routeDetailState.gpsErrorCount + 1);
   routeDetailState.gpsStatus = 'watching'; routeDetailState.gpsError = '定位訊號未能取得';
+  updateDetailGpsPanel(routeDetailState.item);
   if (routeDetailState.detailMapOpen) { updateDetailMapGpsControl(); return; }
-  renderRouteDetail();
+  updateDetailTripMarker(routeDetailState.item);
 }
 function updateDetailMapGpsControl(){
   const button = routeDetailBody?.querySelector('[data-detail-map-locate]');
@@ -2399,13 +2448,14 @@ async function switchRouteDetailDirection() {
   routeDetailState.stops = []; routeDetailState.stopsStatus = 'loading'; routeDetailState.selectedSeq = null; routeDetailState.selectedStopId = null; routeDetailState.etaByStop.clear(); routeDetailState.etaHistory.clear(); routeDetailState.gapModel = BusGapEstimator.createModel(); routeDetailState.etaRequest = null; routeDetailState.fareLabel = null; routeDetailState.sweepStatus = 'loading';
   startRouteDetailTicker(); renderRouteDetail();
   try {
-    const stops = await getRouteStopsCached(next, { signal:request.signal });
+    // Stop lists are immutable per direction; share the in-flight lookup and guard stale UI with the generation check below.
+    const stops = await getRouteStopsCached(next);
     if (!isCurrentRouteDetailGeneration(request.generation)) return;
     routeDetailState.stops = stops; routeDetailState.stopsStatus = 'ready'; routeDetailState.etaRequest = request;
     routeDetailState.customFromSeq = Number(stops[0]?.seq) || null;
     routeDetailState.customToSeq = Number(stops[stops.length - 1]?.seq) || null;
     renderRouteDetail(); loadDetailFare(next, request.generation);
-    loadRouteDetailEtas(next, request, routeDetailState.selectedStopId).then(() => { if (isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'ready'; }).catch(() => { if (isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'error'; });
+    refreshRouteDetailEtas().then(completed => { if (completed && isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'ready'; }).catch(() => { if (isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'error'; });
   } catch (e) { if (isCurrentRouteDetailGeneration(request.generation)) { routeDetailState.stopsStatus = 'error'; renderRouteDetail(); } }
 }
 function smoothDetailEtas(stopId, etas) {
@@ -2417,18 +2467,20 @@ function smoothDetailEtas(stopId, etas) {
   routeDetailState.etaHistory.set(key, history.filter(x => now-x.at <= 5*60000).slice(-25));
   return next;
 }
-function applyDetailEtaResult(it, stop, etas, error, batchId) {
+function applyDetailEtaResult(it, stop, etas, error, batchId, persistCache = true) {
   const id = uid(makeStopRequest(it, stop));
   if (!error) {
     const clean = smoothDetailEtas(stop.id, (etas || []).filter(e => e.iso && Number.isFinite(Date.parse(e.iso)) && e.min >= -2).slice(0,4));
-    if (clean.length) cacheEta(id, clean);
+    if (clean.length) cacheEta(id, clean, persistCache);
     const sourceTimestamp = clean.map(e => e.dataTimestamp).find(ts => ts && Number.isFinite(Date.parse(ts))) || null;
     setDetailEtaState(stop.id, { status:'ready', etas:clean, fetchedAt:new Date().toISOString(), sourceTimestamp, batchId });
+    updateDetailEtaView(stop);
     return;
   }
   const fallback = cachedEta(id);
   if (fallback) setDetailEtaState(stop.id, { status:'stale', stale:true, etas:fallback.etas, cachedAt:fallback.cachedAt, batchId:null, error });
   else setDetailEtaState(stop.id, { status:'error', etas:[], batchId:null, error });
+  updateDetailEtaView(stop);
 }
 function deriveEstimatedSegments(stops, etaByStop, now = Date.now()) {
   const candidates = [];
@@ -2647,6 +2699,61 @@ function updateDetailMapEtaPanel(stopOverride = null) {
   const panel = routeDetailBody?.querySelector('.detail-map-panel.open .detail-eta-panel');
   if (stop && panel) panel.outerHTML = detailEtaPanel(stop);
 }
+function updateDetailStopRow(stop) {
+  const state = routeDetailState, row = routeDetailBody?.querySelector('[data-detail-stop="' + cssEscape(String(stop.seq)) + '"]');
+  if (!row) return;
+  const etaState = detailEtaStateFor(stop), next = etaState.etas?.[0], selected = Number(stop.seq) === Number(state.mapManualSelectedSeq || state.selectedSeq);
+  const isTarget = getoff[uid(state.item)]?.active && getoff[uid(state.item)].targetSeq === stop.seq;
+  row.classList.toggle('is-selected', selected);
+  row.classList.toggle('is-getoff-target', !!isTarget);
+  row.classList.toggle('is-getoff-alert', !!(isTarget && getoff[uid(state.item)].alertUntil > Date.now()));
+  row.setAttribute('aria-current', String(selected));
+  row.setAttribute('aria-label', '第 ' + stop.seq + ' 站 ' + stop.name + (selected ? '，已選' : '，按一下查看'));
+  const label = row.querySelector('.stop-state');
+  if (label) label.textContent = isTarget ? '落車站' : etaState.status === 'loading' ? '讀取中' : next ? detailEtaLabel(next) : etaState.status === 'error' ? '讀取失敗' : '未有班次';
+}
+function updateDetailMainEtaPanel(stop) {
+  const panel = [...(routeDetailBody?.querySelectorAll('.detail-eta-panel') || [])].find(element => !element.closest('[data-detail-map-wrap]'));
+  if (!panel) return;
+  const template = document.createElement('template');
+  template.innerHTML = detailEtaPanel(stop);
+  panel.replaceWith(template.content.firstElementChild);
+}
+function bindDetailRetryButton(button) {
+  button?.addEventListener('click', event => retryDetailEta(event.currentTarget.dataset.detailRetry));
+}
+function updateDetailEtaView(stop) {
+  const state = routeDetailState;
+  updateDetailStopRow(stop);
+  const selected = state.mapManualSelectedSeq || state.selectedSeq;
+  if (Number(stop.seq) === Number(selected)) {
+    updateDetailMainEtaPanel(stop);
+    const status = routeDetailBody?.querySelector('.detail-live-dock .detail-status');
+    if (status) {
+      status.innerHTML = esc(detailStatusText(stop)) + detailStatusAction(stop);
+      bindDetailRetryButton(status.querySelector('[data-detail-retry]'));
+    }
+  }
+  const coverage = routeDetailBody?.querySelector('.summary-coverage');
+  if (coverage) coverage.textContent = detailEtaCoverageText();
+  const mapSelected = state.mapManualSelectedSeq || state.gpsSeq || state.selectedSeq;
+  if (state.detailMapOpen && Number(stop.seq) === Number(mapSelected)) updateDetailMapEtaPanel(stop);
+}
+function updateRouteDetailCountdowns() {
+  const state = routeDetailState;
+  if (!state.open || state.stopsStatus !== 'ready') return;
+  state.stops.forEach(updateDetailStopRow);
+  const selected = state.stops.find(stop => Number(stop.seq) === Number(state.mapManualSelectedSeq || state.selectedSeq));
+  if (selected) updateDetailMainEtaPanel(selected);
+  updateDetailMapEtaPanel();
+}
+function retryDetailEta(stopId) {
+  const state = routeDetailState, stop = state.stops.find(item => String(item.id) === String(stopId));
+  if (!stop || !state.item || !state.etaRequest || state.detailEtaLoading) return;
+  setDetailEtaState(stop.id, { status:'loading', etas:[] });
+  updateDetailEtaView(stop);
+  refreshRouteDetailEtas(String(stop.id)).catch(() => {});
+}
 function selectDetailMapStop(stop) {
   const state = routeDetailState;
   if (!stop || !state.detailMapOpen) return;
@@ -2655,10 +2762,10 @@ function selectDetailMapStop(stop) {
   state.selectedStopId = stop.id;
   updateDetailMapSelection();
   const etaState = state.etaByStop.get(String(stop.id));
-  if ((!etaState || etaState.status === 'idle' || etaState.status === 'error') && state.etaRequest) {
+  if ((!etaState || etaState.status === 'idle' || etaState.status === 'error') && state.etaRequest && !state.detailEtaLoading) {
     setDetailEtaState(stop.id, { status:'loading', etas:[] });
     updateDetailMapEtaPanel(stop);
-    loadRouteDetailEtas(state.item, state.etaRequest, stop.id, stop.id).catch(() => {});
+    refreshRouteDetailEtas(String(stop.id)).catch(() => {});
   }
 }
 function updateDetailMapSelection() {
@@ -2676,28 +2783,55 @@ async function loadRouteDetailEtas(it, request, priorityStopId = routeDetailStat
   const ordered = [...routeDetailState.stops].sort((a,b) => String(a.id) === String(priorityStopId) ? -1 : String(b.id) === String(priorityStopId) ? 1 : 0);
   const stops = onlyStopId == null ? ordered : ordered.filter(stop => String(stop.id) === String(onlyStopId));
   stops.forEach(stop => setDetailEtaState(stop.id, { status:'loading', etas:[] }));
-  if (it.co === 'KMB') {
-    try {
-      const d = (await getJSON(KMB + '/route-eta/' + encodeURIComponent(it.route) + '/' + it.service_type)).data || [];
-      if (!isCurrentRouteDetailGeneration(request.generation)) return;
-      const grouped = parseKmbRouteEta(d, it), fetchedAt = new Date().toISOString();
-      stops.forEach(stop => applyDetailEtaResult(it, stop, grouped.get(Number(stop.seq)) || [], null, request.generation));
-    } catch (e) {
-      if (isCurrentRouteDetailGeneration(request.generation)) stops.forEach(stop => applyDetailEtaResult(it, stop, [], e.name === 'AbortError' ? '連線超時' : '讀取失敗', request.generation));
+  try {
+    if (it.co === 'KMB') {
+      try {
+        const d = (await getJSON(KMB + '/route-eta/' + encodeURIComponent(it.route) + '/' + it.service_type, 12000, request.signal)).data || [];
+        if (!isCurrentRouteDetailGeneration(request.generation)) return;
+        const grouped = parseKmbRouteEta(d, it);
+        stops.forEach(stop => applyDetailEtaResult(it, stop, grouped.get(Number(stop.seq)) || [], null, request.generation, false));
+      } catch (e) {
+        if (isCurrentRouteDetailGeneration(request.generation)) stops.forEach(stop => applyDetailEtaResult(it, stop, [], e.name === 'AbortError' ? '連線超時' : '讀取失敗', request.generation, false));
+      }
+    } else {
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < stops.length) {
+          const stop = stops[cursor++], result = await fetchETA(makeStopRequest(it, stop), request.signal);
+          if (!isCurrentRouteDetailGeneration(request.generation)) return;
+          applyDetailEtaResult(it, stop, result.etas || [], result.err, request.generation, false);
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
     }
-  } else {
-    let cursor = 0;
-    const worker = async () => { while (cursor < stops.length) { const stop = stops[cursor++]; const result = await fetchETA(makeStopRequest(it, stop)); if (!isCurrentRouteDetailGeneration(request.generation)) return; applyDetailEtaResult(it, stop, result.etas || [], result.err, request.generation); renderRouteDetail(); } };
-    await Promise.all([worker(), worker(), worker()]);
-  }
-  if (isCurrentRouteDetailGeneration(request.generation)) { updateDetailMapEtaPanel(); renderRouteDetail(); }
+    if (isCurrentRouteDetailGeneration(request.generation)) { updateDetailMapEtaPanel(); renderRouteDetail(); }
+  } finally { saveEtaSnapshots(); }
 }
-async function refreshRouteDetailEtas() {
+function setDetailRefreshControlsBusy(busy) {
+  const summary = routeDetailBody?.querySelector('[data-detail-refresh]');
+  if (summary) {
+    summary.disabled = busy;
+    summary.setAttribute('aria-busy', String(busy));
+    summary.textContent = busy ? '正在更新全部車站…' : '立即更新全部車站 ETA';
+  }
+  const map = routeDetailBody?.querySelector('[data-detail-map-refresh]');
+  if (map) map.disabled = busy || map.getAttribute('aria-busy') === 'true';
+}
+async function refreshRouteDetailEtas(onlyStopId = null) {
   const state = routeDetailState;
-  if (!state.open || state.stopsStatus !== 'ready' || !state.item || !state.etaRequest || state.detailEtaLoading) return;
+  if (!state.open || state.stopsStatus !== 'ready' || !state.item || !state.etaRequest || state.detailEtaLoading) return false;
+  const request = state.etaRequest, generation = request.generation;
   state.detailEtaLoading = true;
-  try { await loadRouteDetailEtas(state.item, state.etaRequest, state.selectedStopId); }
-  catch {} finally { state.detailEtaLoading = false; }
+  setDetailRefreshControlsBusy(true);
+  try {
+    await loadRouteDetailEtas(state.item, request, state.selectedStopId, onlyStopId);
+    return true;
+  } finally {
+    if (state.generation === generation) {
+      state.detailEtaLoading = false;
+      setDetailRefreshControlsBusy(false);
+    }
+  }
 }
 
 function updateRouteDetailCompact(){
@@ -2804,18 +2938,8 @@ function renderRouteDetail() {
     const next = buttons[buttons.indexOf(button) + (event.key === 'ArrowDown' ? 1 : -1)];
     if (next) next.click();
   }));
-  routeDetailBody.querySelector('[data-detail-retry]')?.addEventListener('click', () => {
-    const stop = routeDetailState.stops.find(s => String(s.id) === routeDetailBody.querySelector('[data-detail-retry]')?.dataset.detailRetry);
-    if (!stop || !routeDetailState.item || !routeDetailState.etaRequest) return;
-    setDetailEtaState(stop.id, { status:'loading', etas:[] }); renderRouteDetail();
-    loadRouteDetailEtas(routeDetailState.item, routeDetailState.etaRequest, stop.id, stop.id).catch(() => {});
-  });
-  routeDetailBody.querySelector('[data-detail-refresh]')?.addEventListener('click', event => {
-    if (!routeDetailState.item || !routeDetailState.etaRequest) return;
-    const request = routeDetailState.etaRequest;
-    const button = event.currentTarget; button.disabled = true; button.textContent = '正在更新全部車站…';
-    loadRouteDetailEtas(routeDetailState.item, request, routeDetailState.selectedStopId).catch(() => {}).finally(() => { if (button.isConnected) { button.disabled = false; button.textContent = '立即更新全部車站 ETA'; } });
-  });
+  bindDetailRetryButton(routeDetailBody.querySelector('[data-detail-retry]'));
+  routeDetailBody.querySelector('[data-detail-refresh]')?.addEventListener('click', () => refreshRouteDetailEtas().catch(() => {}));
   routeDetailBody.querySelector('[data-detail-map-refresh]')?.addEventListener('click', event => {
     const button = event.currentTarget;
     if (button.disabled || routeDetailState.detailEtaLoading) return;
@@ -2836,6 +2960,7 @@ function renderRouteDetail() {
   routeDetailBody.querySelector('[data-detail-reverse]')?.addEventListener('click', switchRouteDetailDirection);
   routeDetailBody.querySelector('.detail-service')?.addEventListener('toggle', event => { routeDetailState.serviceOpen = event.currentTarget.open; });
   if (routeDetailState.pendingCenterStopSeq != null) scheduleCenterDetailStop(routeDetailState.pendingCenterStopSeq);
+  setDetailRefreshControlsBusy(routeDetailState.detailEtaLoading);
   updateInfoBar();
   if (focusedGetoffAction) (routeDetailBody.querySelector('[' + focusedGetoffAction + ']') || routeDetailBody.querySelector('[data-detail-getoff-open]'))?.focus({preventScroll:true});
 }
@@ -2851,7 +2976,7 @@ async function openRouteDetail(it, trigger, options = {}) {
   try {
     const stops = await getRouteStopsCached(it, { signal:request.signal });
     if (!isCurrentRouteDetailGeneration(request.generation)) return;
-    routeDetailState.stops = stops; routeDetailState.stopsStatus = 'ready'; routeDetailState.etaRequest = request; renderRouteDetail(); if (options.openMap) routeDetailState.mapViewLocked = true; if (getoff[uid(it)]?.active && !tripProgressJourneys.has(uid(it))) startRouteDetailGps(it); loadDetailFare(it, request.generation); loadDetailSchedule(it, request.generation); loadRouteDetailEtas(it, request, routeDetailState.selectedStopId).then(() => { if (isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'ready'; }).catch(() => { if (isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'error'; });
+    routeDetailState.stops = stops; routeDetailState.stopsStatus = 'ready'; routeDetailState.etaRequest = request; renderRouteDetail(); if (options.openMap) routeDetailState.mapViewLocked = true; if (getoff[uid(it)]?.active && !tripProgressJourneys.has(uid(it))) startRouteDetailGps(it); loadDetailFare(it, request.generation); loadDetailSchedule(it, request.generation); refreshRouteDetailEtas().then(completed => { if (completed && isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'ready'; }).catch(() => { if (isCurrentRouteDetailGeneration(request.generation)) routeDetailState.sweepStatus = 'error'; });
   } catch (e) {
     if (!isCurrentRouteDetailGeneration(request.generation)) return;
     routeDetailState.stopsStatus = 'error'; renderRouteDetail();
@@ -2881,6 +3006,11 @@ function closeRouteDetail(options = {}) {
 }
 
 function shell() {
+  liveMapStates.forEach(state => {
+    if (state.watch != null) navigator.geolocation?.clearWatch?.(state.watch);
+    state.marker?.remove?.();
+  });
+  liveMapStates.clear();
   mapCache.forEach(map => { try { map.remove(); } catch {} });
   mapCache.clear();
   if (!items.length) {
@@ -4266,9 +4396,11 @@ setInterval(() => {
   const now = Date.now(), gap = now - lastBoardHeartbeat;
   lastBoardHeartbeat = now;
   if (!document.hidden && gap > 45000) resumeBoard();
-  clock.textContent = new Date().toLocaleTimeString('en-GB', { hour12:prefs.time12 });
-  if (busSaverTime) busSaverTime.textContent = new Date().toLocaleTimeString('en-GB', { hour12:false, hour:'2-digit', minute:'2-digit' });
-  if (lastOK && now - lastOK > 75000 && !inFlight) dot.className = 'dot stale';
+  if (!document.hidden) {
+    clock.textContent = new Date().toLocaleTimeString('en-GB', { hour12:prefs.time12 });
+    if (busSaverTime) busSaverTime.textContent = new Date().toLocaleTimeString('en-GB', { hour12:false, hour:'2-digit', minute:'2-digit' });
+    if (lastOK && now - lastOK > 75000 && !inFlight) dot.className = 'dot stale';
+  }
   wakeAlarmPlans();
 }, 1000);
 
@@ -4322,8 +4454,14 @@ function resumeBoard() {
 }
 document.addEventListener('visibilitychange', () => {
   // Keep alarm fallbacks active in the background; replace board requests on return.
-  if (document.hidden) { boardWasHidden = true; clearRecoveryRetry(); }
-  else resumeBoard();
+  if (document.hidden) {
+    boardWasHidden = true;
+    stopLoop(); cancelBoardRefresh(); clearRecoveryRetry();
+    clearInterval(routeDetailState.detailTicker); routeDetailState.detailTicker = null;
+  } else {
+    resumeBoard();
+    startRouteDetailTicker();
+  }
 });
 window.addEventListener('pageshow', resumeBoard);
 window.addEventListener('focus', resumeBoard);
