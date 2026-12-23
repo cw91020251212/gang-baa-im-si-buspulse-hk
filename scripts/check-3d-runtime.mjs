@@ -13,11 +13,11 @@ assert.ok(sceneQuality(2, 4).finalError < sceneQuality(2, 4).previewError);
 assert.ok(sceneQuality(8, 8).finalError < sceneQuality(8, 8).intermediateError);
 assert.ok(sceneQuality(2, 4).cacheBytes < sceneQuality(8, 8).cacheBytes);
 assert.equal(getLandsD3DConfig({}).urls[0], LANDSD_PHOTOREAL_URL);
-assert.equal(getLandsD3DConfig({}).apiKey, undefined);
+assert.equal(LANDSD_PHOTOREAL_URL, 'https://buspulse-landsd-proxy.buspulse-hk.workers.dev/api/3d-data/3dtiles/f2/tileset.json');
+assert.equal('apiKey' in getLandsD3DConfig({ VITE_LANDSD_3D_API_KEY: 'fixture-owner-key' }), false);
 assert.equal(getLandsD3DConfig({ VITE_LANDSD_3D_URL: 'http://invalid.example/tileset.json' }), null);
 assert.equal(getLandsD3DConfig({ VITE_LANDSD_3D_URL: 'https://username:password@example.com/tileset.json' }), null);
-const ownerConfig = getLandsD3DConfig({ VITE_LANDSD_3D_API_KEY: 'fixture-owner-key' });
-assert.equal(ownerConfig.apiKey, 'fixture-owner-key');
+const ownerConfig = getLandsD3DConfig({});
 
 class Event {
   listeners = new Set();
@@ -39,7 +39,7 @@ const SDK = { RequestScheduler: { requestsByServer: {} }, Resource: class { cons
 const states = []; const controller = new AbortController();
 const dispose = await attachLandsDScene(SDK, viewer, ownerConfig, state => states.push(state), controller.signal);
 assert.ok(held.has(model)); assert.equal(states.at(-1).phase, 'loading');
-assert.deepEqual(requests[0].queryParameters, { key: 'fixture-owner-key' });
+assert.equal(requests[0].queryParameters, undefined);
 assert.equal(requests[0].retryAttempts, 2);
 assert.ok(Object.values(SDK.RequestScheduler.requestsByServer).every(value => value === 6));
 assert.equal(await requests[0].retryCallback(undefined, { statusCode: 403 }), false);

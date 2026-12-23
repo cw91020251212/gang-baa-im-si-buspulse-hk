@@ -1,11 +1,11 @@
 // Adapted from ParkPulse c660f16: verified official model loading and cancellable retries.
 import { sceneQuality } from './scene3d.js';
 export const CESIUM_VERSION = '1.147.0';
-/** Official published 3D Tiles endpoint; no website-internal credentials. */
-export const LANDSD_PHOTOREAL_URL = 'https://data.map.gov.hk/api/3d-data/3dtiles/f2/tileset.json';
+/** Fixed Cloudflare proxy endpoint; the LandsD key stays server-side. */
+export const LANDSD_PHOTOREAL_URL = 'https://buspulse-landsd-proxy.buspulse-hk.workers.dev/api/3d-data/3dtiles/f2/tileset.json';
 export const LANDSD_3D_ATTRIBUTION = '© HKSAR Government, Lands Department';
 let sdkPromise;
-/** Optional owner-supplied configuration; public official data is the default. */
+/** Optional owner-supplied endpoint; the API key is never read by the browser. */
 export function getLandsD3DConfig(env = globalThis.BusPulse3DConfig ?? {}) {
     const urls = (env.VITE_LANDSD_3D_URL || LANDSD_PHOTOREAL_URL).split(';').map(url => url.trim()).filter(Boolean);
     if (!urls.length || urls.some(value => { try {
@@ -16,7 +16,7 @@ export function getLandsD3DConfig(env = globalThis.BusPulse3DConfig ?? {}) {
         return true;
     } }))
         return null;
-    return { kind: '3dtiles', urls, apiKey: env.VITE_LANDSD_3D_API_KEY || undefined, attribution: LANDSD_3D_ATTRIBUTION };
+    return { kind: '3dtiles', urls, attribution: LANDSD_3D_ATTRIBUTION };
 }
 /** Standalone, versioned workers avoid bundler worker/base-path incompatibility. */
 export function loadCesium() {
@@ -155,9 +155,8 @@ export async function attachLandsDScene(C, viewer, config, onState, signal) {
     }));
     try {
         await Promise.all(config.urls.map(async (url) => {
-            // Resource derivation preserves this owner's optional query key for child tiles.
             const resource = new C.Resource({
-                url, queryParameters: config.apiKey ? { key: config.apiKey } : undefined,
+                url,
                 retryAttempts: 2,
                 retryCallback: (_resource, error) => {
                     if (!alive() || [400, 401, 403, 404, 405, 410].includes(error?.statusCode ?? 0))

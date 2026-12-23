@@ -7,7 +7,8 @@
     "prepare:cesium": "node scripts/prepare-cesium.mjs",
     "check": "node scripts/check-syntax.mjs",
     "test:3d-runtime": "node scripts/check-3d-runtime.mjs",
-    "pretest": "npm run prepare:cesium && npm run check && npm run test:3d-runtime",
+    "test:worker": "node --test workers/landsd-3d-proxy/test.mjs",
+    "pretest": "npm run test:worker && npm run prepare:cesium && npm run check && npm run test:3d-runtime",
     "test": "playwright test",
     "test:smoke": "playwright test tests/smoke.spec.mjs"
   },

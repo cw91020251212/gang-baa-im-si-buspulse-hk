@@ -8,6 +8,7 @@ const item = {
 async function prepare(page) {
   let etaRequestCount = 0;
   await page.addInitScript(value => {
+    localStorage.setItem('buspulse.first-use-tour.v1', '1');
     localStorage.setItem('busboard.items.v1', JSON.stringify([value]));
     localStorage.setItem('busboard.user-defaults.v1', '[]');
   }, item);
