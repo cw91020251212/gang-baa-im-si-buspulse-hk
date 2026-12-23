@@ -4,10 +4,13 @@ import worker from './src/index.js';
 
 const siteOrigin = 'https://cw91020251212.github.io';
 const upstreamOrigin = 'https://data.map.gov.hk';
-const env = { LANDSD_API_KEY: 'fixture-secret' };
+const env = {
+  LANDSD_API_KEY: 'fixture-secret',
+  LANDSD_RATE_LIMITER: { limit: async () => ({ success: true }) }
+};
 const request = (path = '/api/3d-data/3dtiles/f2/tileset.json', options = {}) => {
   const { headers = {}, ...init } = options;
-  return new Request(`https://proxy.example${path}`, { ...init, headers: { Origin: siteOrigin, ...headers } });
+  return new Request(`https://proxy.example${path}`, { ...init, headers: { Origin: siteOrigin, 'CF-Connecting-IP': '203.0.113.8', ...headers } });
 };
 
 async function withFetch(stub, fn) {
@@ -64,6 +67,54 @@ test('answers a valid preflight without contacting LandsD', async () => {
     assert.equal(response.headers.get('access-control-allow-origin'), siteOrigin);
     assert.match(response.headers.get('access-control-allow-methods') || '', /GET/);
     assert.match(response.headers.get('access-control-allow-headers') || '', /range/i);
+    assert.equal(called, false);
+  });
+});
+
+test('returns 429 for a client over its rate limit before contacting LandsD', async () => {
+  let called = false;
+  let rateLimitKey;
+  const limitedEnv = {
+    ...env,
+    LANDSD_RATE_LIMITER: { limit: async ({ key }) => { rateLimitKey = key; return { success: false }; } }
+  };
+  await withFetch(async () => { called = true; return new Response(); }, async () => {
+    const result = await worker.fetch(request(), limitedEnv);
+    assert.equal(result.status, 429);
+    assert.equal(result.headers.get('retry-after'), '10');
+    assert.equal(result.headers.get('access-control-allow-origin'), siteOrigin);
+    assert.equal(rateLimitKey, '203.0.113.8');
+    assert.equal(called, false);
+  });
+});
+
+test('fails closed when the rate-limit binding errors', async () => {
+  let called = false;
+  const brokenEnv = { ...env, LANDSD_RATE_LIMITER: { limit: async () => { throw new Error('counter unavailable'); } } };
+  await withFetch(async () => { called = true; return new Response(); }, async () => {
+    const result = await worker.fetch(request(), brokenEnv);
+    assert.equal(result.status, 503);
+    assert.equal(called, false);
+    assert.doesNotMatch(await result.text(), /counter unavailable/);
+  });
+});
+
+test('fails closed when the rate-limit binding is missing', async () => {
+  let called = false;
+  await withFetch(async () => { called = true; return new Response(); }, async () => {
+    const result = await worker.fetch(request(), { LANDSD_API_KEY: env.LANDSD_API_KEY });
+    assert.equal(result.status, 503);
+    assert.equal(called, false);
+  });
+});
+
+test('rejects requests without Cloudflare client IP metadata instead of sharing a fallback bucket', async () => {
+  let called = false;
+  await withFetch(async () => { called = true; return new Response(); }, async () => {
+    const result = await worker.fetch(request('/api/3d-data/3dtiles/f2/tileset.json', {
+      headers: { 'CF-Connecting-IP': '' }
+    }), env);
+    assert.equal(result.status, 403);
     assert.equal(called, false);
   });
 });

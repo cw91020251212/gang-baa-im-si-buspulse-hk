@@ -60,6 +60,16 @@ export default {
     }
     if (typeof env.LANDSD_API_KEY !== 'string' || !env.LANDSD_API_KEY) return response(503, 'Service unavailable', true);
 
+    const clientIp = request.headers.get('CF-Connecting-IP')?.trim();
+    if (!clientIp) return response(403, 'Forbidden', true);
+    if (typeof env.LANDSD_RATE_LIMITER?.limit !== 'function') return response(503, 'Service unavailable', true);
+    try {
+      const { success } = await env.LANDSD_RATE_LIMITER.limit({ key: clientIp });
+      if (!success) return response(429, 'Too many requests', true, { 'Retry-After': '10' });
+    } catch {
+      return response(503, 'Service unavailable', true);
+    }
+
     const upstream = new URL(`${UPSTREAM_PREFIX}${path}`, UPSTREAM_BASE);
     target.searchParams.forEach((value, name) => upstream.searchParams.append(name, value));
     upstream.searchParams.set('key', env.LANDSD_API_KEY);

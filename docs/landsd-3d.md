@@ -8,6 +8,14 @@
 
 `npm test`執行原巴士回歸與3D橋接測試，並在pretest檢查JS語法和模型載入／取消策略。`npm run prepare:cesium`準備SDK；`node scripts/stage-site.mjs`打包純靜態Pages，保留原發布流程、不發佈node_modules或測試資料。
 
+## 代理及SDK安全
+
+地政總署API金鑰保存在Worker secret `LANDSD_API_KEY`。代理依Cloudflare提供的客戶端IP限流：每10秒200次，超限回應429；計數按Cloudflare節點分開且屬近似值，不是全球總配額。限流binding失效或缺少客戶端IP時停止代理請求。詳情見[Cloudflare限流文件](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)。
+
+發布SDK時以固定版本的esbuild重新編譯Cesium原始碼，使用lockfile中的DOMPurify；其他資產及workers沿用同版本官方SDK。測試檢查實際瀏覽器檔案包含已安裝的DOMPurify版本，避免只更新lockfile而未更新預編譯內容。
+
+部署Worker後，務必用Cloudflare Workers API的`GET /accounts/{account_id}/workers/workers/buspulse-landsd-proxy`核對設定：`logpush=false`、`observability.redact_query_string=true`、`logs.enabled=false`、`logs.invocation_logs=false`、`traces.enabled=false`及`subdomain.previews_enabled=false`。Wrangler 4.177.0部署後曾將查詢字串遮蔽重設為false；如有重設，使用同一端點PATCH `{"observability":{"enabled":true,"redact_query_string":true,"logs":{"enabled":false,"invocation_logs":false},"traces":{"enabled":false}}}`，再以GET確認。此設定開啟observability總開關以保留遮蔽設定，但日誌及追蹤分項仍關閉。另核對Worker版本仍有`LANDSD_API_KEY`的`secret_text`及200/10秒rate-limit binding，不要讀取或輸出金鑰。
+
 ## 驗證記錄
 
 2026-11-06：原全套215項測試212通過、2個既有選測跳過；一個原有焦點時序斷言單獨重跑通過。最後12項3D測試、popup點空白關閉與選項保留，以及原GPS／詳情相關測試合共18項再次通過。JS語法、真實核心Resource子圖塊重試继承、取消與LOD策略及18MB純靜態Pages資產檢查通過。實際SDK及官方模型／worker／WASM取得HTTP200；原站頭popup回呼、移動巴士／GPS投影及返回2D實測通過。

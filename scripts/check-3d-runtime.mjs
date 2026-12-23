@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { getLandsD3DConfig, attachLandsDScene, LANDSD_PHOTOREAL_URL, CESIUM_VERSION } from '../landsd-3d-runtime.js';
+import { getLandsD3DConfig, attachLandsDScene, loadCesium, LANDSD_PHOTOREAL_URL, CESIUM_VERSION } from '../landsd-3d-runtime.js';
 import { zoomToRange, rangeToZoom, sceneQuality } from '../scene3d.js';
 
 for (const zoom of [8, 14, 15.75, 17.3, 21.8]) for (const height of [320, 648, 900]) {
@@ -82,7 +82,20 @@ unusable.tileFailed.fire({}); assert.notEqual(missing.at(-1).phase, 'error');
 for (const fn of [...timers.values()]) fn();
 assert.equal(missing.at(-1).phase, 'error'); assert.ok(unusable.destroyed); assert.equal(held.size, 0);
 
+let sdkScript;
+globalThis.document = {
+  querySelector: () => null,
+  createElement: tag => ({ tag, dataset: {} }),
+  head: { append(element) { if (element.tag === 'script') { sdkScript = element; window.Cesium = {}; element.onload(); } } },
+};
+await loadCesium();
+assert.equal(new URL(sdkScript.src).searchParams.get('bundle'), '2', 'Load the patched Cesium build rather than the old cached bundle');
+delete globalThis.document;
 
 assert.ok(existsSync(`vendor/cesium/${CESIUM_VERSION}/Cesium.js`));
+const dompurifyVersion = JSON.parse(readFileSync('node_modules/dompurify/package.json', 'utf8')).version;
+const bundledCesium = readFileSync(`vendor/cesium/${CESIUM_VERSION}/Cesium.js`, 'utf8');
+const bundledPurifyVersions = [...bundledCesium.matchAll(/@license DOMPurify ([\d.]+)/g)].map(match => match[1]);
+assert.deepEqual([...new Set(bundledPurifyVersions)], [dompurifyVersion], 'Cesium browser bundle must contain the installed DOMPurify version');
 const { Resource } = await import('@cesium/engine'); const r=new Resource({url:LANDSD_PHOTOREAL_URL,retryAttempts:2,retryCallback:()=>true}); const child=r.getDerivedResource({url:'child.b3dm'}); assert.equal(child.retryAttempts,2); assert.equal(child.retryCallback,r.retryCallback);
 console.log('BusPulse 3D runtime OK: ground scale, staged LOD, no idle loop, 6 downloads, two cancellable retries, auth failures not retried, inherited child policy, abort and content failure.');

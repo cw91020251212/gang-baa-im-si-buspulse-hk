@@ -36,7 +36,7 @@ export function loadCesium() {
             document.head.append(style);
         }
         const script = document.createElement('script');
-        script.src = `${base}Cesium.js`;
+        script.src = `${base}Cesium.js?bundle=2`;
         script.async = true;
         const timeout = window.setTimeout(() => fail(new Error('3D SDK loading timed out')), 30_000);
         const fail = (error) => { window.clearTimeout(timeout); script.remove(); reject(error); };

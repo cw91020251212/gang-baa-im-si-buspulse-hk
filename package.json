@@ -13,7 +13,8 @@
     "test:smoke": "playwright test tests/smoke.spec.mjs"
   },
   "dependencies": {
-    "cesium": "1.147.0"
+    "cesium": "1.147.0",
+    "esbuild": "0.28.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0"

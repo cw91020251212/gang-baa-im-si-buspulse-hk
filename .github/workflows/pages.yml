@@ -27,7 +27,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run all tests and runtime checks
@@ -51,7 +51,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Prepare production SDK assets
-        run: npm ci --omit=dev --no-audit --no-fund && npm run prepare:cesium
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm run prepare:cesium
       - name: Configure Pages
         uses: actions/configure-pages@v5
         with:

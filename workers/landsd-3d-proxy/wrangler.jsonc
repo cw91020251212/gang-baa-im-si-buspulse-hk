@@ -1,0 +1,29 @@
+{
+  "name": "buspulse-landsd-proxy",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-23",
+  "workers_dev": true,
+  "preview_urls": false,
+  "logpush": false,
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": false,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": false
+    }
+  },
+  "ratelimits": [
+    {
+      "name": "LANDSD_RATE_LIMITER",
+      "namespace_id": "20261223160123456",
+      "simple": {
+        "limit": 200,
+        "period": 10
+      }
+    }
+  ]
+}
