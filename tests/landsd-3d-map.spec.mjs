@@ -49,7 +49,10 @@ async function open(page, scenario = '') {
   await page.route('**/tests/landsd-3d-fixture.html', route => route.fulfill({ contentType: 'text/html', body: fixtureHTML }));
   await page.route('**/landsd-3d-runtime.js', route => {
     runtimeRequests.push(route.request().url());
-    return route.fulfill({ contentType: 'text/javascript', body: runtimeBody });
+    const body = scenario === 'status-test'
+      ? runtimeBody.replace("  onState({ phase: 'loading', pending: 1 });", "  window.__emitSceneState = onState;\n  onState({ phase: 'loading', pending: 1 });")
+      : runtimeBody;
+    return route.fulfill({ contentType: 'text/javascript', body });
   });
   await page.goto('/tests/landsd-3d-fixture.html', { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.fixture);
@@ -65,6 +68,31 @@ async function enable(page, id = 'map') {
 }
 const projected = (page, name) => page.evaluate(name => String(L.stamp(fixture[name])), name)
   .then(id => page.locator(`#map .buspulse-3d-marker[data-leaflet-id="${id}"]`));
+
+test('explains the map is usable during refinement and clears the message when ready', async ({ page }) => {
+  await open(page, 'status-test');
+  await enable(page);
+  const status = page.locator('#map .buspulse-3d-status');
+  await page.evaluate(() => window.__emitSceneState({ phase: 'refining', pending: 3 }));
+  await expect(status).toBeVisible();
+  await expect(status).toHaveText('地圖可用，細節載入中…');
+  await page.evaluate(() => window.__emitSceneState({ phase: 'ready', pending: 0 }));
+  await expect(status).toBeHidden();
+});
+
+test('installs an official imagery layer beneath the 3D model and displays its attribution', async ({ page }) => {
+  await open(page);
+  await enable(page);
+  const provider = await page.evaluate(() => __sceneMock.viewers[0].options.baseLayer?.imageryProvider?.options);
+  expect(provider).toMatchObject({
+    url: 'https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png',
+    maximumLevel: 20
+  });
+  const credit = page.locator('#map .buspulse-3d-source');
+  await expect(credit.locator('img')).toHaveAttribute('src', /assets\/landsd-logo\.png$/);
+  await expect(credit).toContainText('Aerial Photograph from Lands Department');
+  await expect(credit).toContainText('Globe Satellite Image 2001');
+});
 
 test('defaults to the same 2D map without any runtime/SDK load; stable installation and outside controls', async ({ page }) => {
   const requests = await open(page);
@@ -100,9 +128,9 @@ test('mirrors live original markers, GPS and nested route strokes, without chang
   ]);
   const options = await page.evaluate(() => {
     const options = __sceneMock.viewers[0].options;
-    return { baseLayer:options.baseLayer,requestRenderMode:options.requestRenderMode,maximum:options.maximumRenderTimeChange===Infinity,shouldAnimate:options.shouldAnimate,animation:options.animation,timeline:options.timeline };
+    return { hasBaseLayer:!!options.baseLayer,requestRenderMode:options.requestRenderMode,maximum:options.maximumRenderTimeChange===Infinity,shouldAnimate:options.shouldAnimate,animation:options.animation,timeline:options.timeline };
   });
-  expect(options).toEqual({ baseLayer:false,requestRenderMode:true,maximum:true,shouldAnimate:false,animation:false,timeline:false });
+  expect(options).toEqual({ hasBaseLayer:true,requestRenderMode:true,maximum:true,shouldAnimate:false,animation:false,timeline:false });
   await page.evaluate(() => {
     fixture.bus.setLatLng([22.3003,114.1703]);
     fixture.bus.setIcon(L.divIcon({className:'eta-bus updated',html:'<span>88X</span>',iconSize:[42,24],iconAnchor:[21,12]}));

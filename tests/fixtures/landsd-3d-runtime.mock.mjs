@@ -110,6 +110,8 @@ const C = {
   HeadingPitchRange: class { constructor(heading, pitch, range) { Object.assign(this, { heading, pitch, range }); } },
   Matrix4: { IDENTITY: {} },
   Math: { toDegrees: degrees }, EllipsoidTerrainProvider: class {},
+  UrlTemplateImageryProvider: class { constructor(options) { this.options = options; } },
+  ImageryLayer: class { constructor(imageryProvider) { this.imageryProvider = imageryProvider; } },
   Color: { fromCssColorString(color) { return { withAlpha(alpha) { return { color, alpha }; } }; } },
   SceneTransforms: {
     worldToWindowCoordinates(scene, point) {

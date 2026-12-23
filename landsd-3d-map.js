@@ -30,7 +30,7 @@
     state.zoomTools.hidden = !on;
     state.container.classList.toggle('buspulse-is-3d', on);
     if (state.status) {
-      const labels = { loading: '載入實景 3D…', preview: '實景預覽', refining: '提高模型細節…', ready: '', error: '3D 暫時無法使用，已返回 2D' };
+      const labels = { loading: '載入實景 3D…', preview: '實景預覽', refining: '地圖可用，細節載入中…', ready: '', error: '3D 暫時無法使用，已返回 2D' };
       state.status.textContent = labels[state.phase] || '';
       state.status.hidden = !state.status.textContent;
     }
@@ -421,7 +421,7 @@
     state.overlay.append(state.host, state.markers, state.status);
     const source = document.createElement('div');
     source.className = 'buspulse-3d-source';
-    source.innerHTML = '3D: &copy; <a href="https://www.landsd.gov.hk/en/spatial-data/open-data.html" target="_blank" rel="noopener">HKSAR Government · Lands Department</a>';
+    source.innerHTML = '<a href="https://www.landsd.gov.hk/" target="_blank" rel="noopener"><img src="assets/landsd-logo.png" alt="Lands Department"></a><span>3D: &copy; HKSAR Government · Lands Department<br>Map from Lands Department · Aerial Photograph from Lands Department · Guangdong-Hong Kong-Macao Greater Bay Area Satellite Image 2024 (Satellite Images from Landsat) · Pan-Pearl River Delta Satellite Image 2016 (Satellite Images from Landsat) · Globe Satellite Image 2001 (Satellite Images from MODIS)</span>';
     state.overlay.appendChild(source);
     state.container.appendChild(state.overlay);
     window.L.DomEvent.disableClickPropagation(state.overlay);
@@ -440,7 +440,11 @@
       if (!config) throw new Error('LandsD 3D configuration unavailable');
       state.C = C;
       state.viewer = new C.Viewer(state.host, {
-        baseLayer: false, terrainProvider: new C.EllipsoidTerrainProvider(),
+        baseLayer: new C.ImageryLayer(new C.UrlTemplateImageryProvider({
+          url: 'https://mapapi.hkmapservice.gov.hk/gs/api/v1.0.0/xyz/imagery/WGS84/{z}/{x}/{y}.png',
+          maximumLevel: 20
+        })),
+        terrainProvider: new C.EllipsoidTerrainProvider(),
         requestRenderMode: true, maximumRenderTimeChange: Infinity, shouldAnimate: false,
         animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
         homeButton: false, sceneModePicker: false, navigationHelpButton: false,
